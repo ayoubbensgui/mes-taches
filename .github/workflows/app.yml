@@ -1,36 +1,75 @@
-# This is a basic workflow to help you get started with Actions
+# Pipeline de l'app : tests → déploiement → tests sur le site déployé.
+# 1. tests                   : appelle tests.yml sur cette version de l'app (servie en local).
+# 2. deploiement             : seulement si les tests passent, et seulement sur main → GitHub Pages.
+# 3. tests-apres-deploiement : appelle le même tests.yml, sur le site déployé (base_url).
+# Aucun nom de compte ni secret : fonctionne dans n'importe quel compte GitHub.
+name: App
 
-name: CI
-
-# Controls when the workflow will run
 on:
-  # Triggers the workflow on push or pull request events but only for the "main" branch
   push:
-    branches: [ "main" ]
+    branches: [main]
   pull_request:
-    branches: [ "main" ]
-
-  # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  # Sur main, on laisse finir un déploiement commencé.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  # This workflow contains a single job called "build"
-  build:
-    # The type of runner that the job will run on
+  tests:
+    name: Tests avant déploiement
+    uses: ./.github/workflows/tests.yml
+    with:
+      nom_rapport: rapports-avant-deploiement
+
+  deploiement:
+    name: Déploiement GitHub Pages
+    needs: tests   # pas de déploiement si un scénario échoue
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-
-    # Steps represent a sequence of tasks that will be executed as part of the job
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploiement.outputs.page_url }}
+    outputs:
+      url: ${{ steps.deploiement.outputs.page_url }}
     steps:
-      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
-      - uses: actions/checkout@v4
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
 
-      # Runs a single command using the runners shell
-      - name: Run a one-line script
-        run: echo Hello, world!
+      - name: Récupérer les rapports des tests
+        uses: actions/download-artifact@v4
+        with:
+          name: rapports-avant-deploiement
+          path: rapports
 
-      # Runs a set of commands using the runners shell
-      - name: Run a multi-line script
+      - name: Préparer le site (app + rapport Allure dans /rapport-allure/)
         run: |
-          echo Add other actions to build,
-          echo test, and deploy your project.
+          mkdir site
+          cp -r app/public/. site/
+          cp -r rapports/allure-report site/rapport-allure
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploiement
+        uses: actions/deploy-pages@v4
+
+  tests-apres-deploiement:
+    name: Tests sur le site déployé
+    needs: deploiement
+    uses: ./.github/workflows/tests.yml
+    with:
+      base_url: ${{ needs.deploiement.outputs.url }}
+      nom_rapport: rapports-apres-deploiement

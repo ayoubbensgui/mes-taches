@@ -1,0 +1,86 @@
+# Scénarios Cucumber (dossier tests/) et rapport Allure. Trois façons de démarrer :
+# - appelé par app.yml (workflow_call), avant et après chaque déploiement ;
+# - chaque nuit (schedule) ;
+# - à la main : onglet Actions › Tests › Run workflow.
+# base_url vide = app du dossier app/, servie en local ; sinon, cette URL est testée.
+# Si un scénario échoue, le job échoue : dans app.yml, c'est ce qui bloque le déploiement.
+name: Tests
+
+on:
+  workflow_call:
+    inputs:
+      base_url:
+        description: "URL à tester (vide = app du dépôt, servie en local)"
+        type: string
+        required: false
+        default: ""
+      nom_rapport:
+        description: "Nom de l'artefact des rapports (unique dans le run)"
+        type: string
+        required: true
+  schedule:
+    - cron: "0 2 * * *"   # régression nocturne (UTC)
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "URL à tester (vide = app du dépôt, servie en local)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  scenarios:
+    name: Scénarios Cucumber
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: tests
+    steps:
+      - name: Récupérer le dépôt (app + tests)
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+
+      - name: Installer les dépendances
+        run: npm ci
+
+      - name: Installer Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Lint
+        run: npm run lint
+
+      - name: TypeScript
+        run: npm run typecheck
+
+      - name: Scénarios Cucumber (tous)
+        run: |
+          echo "Cible : ${BASE_URL:-app servie en local}"
+          npm test
+        env:
+          CI: "true"
+          TEST_ENV: ${{ inputs.base_url && 'url' || 'ci' }}
+          BASE_URL: ${{ inputs.base_url }}
+
+      - name: Générer le rapport Allure
+        if: ${{ !cancelled() }}
+        run: npm run allure:generate
+
+      - name: Rapports Allure et Playwright
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.nom_rapport || 'rapports' }}
+          path: |
+            tests/allure-report/
+            tests/playwright-report/
+            tests/results/
+          retention-days: 14
